@@ -97,7 +97,7 @@ Extract route from Google API results
 * `routes` : dictionary with informations about the route
 
 """
-function extract_google_route(routes::Dict)
+function extract_google_route(routes::AbstractDict)
     res = Tuple{Float64,Float64}[]
     legs = routes["legs"]
     for leg in legs

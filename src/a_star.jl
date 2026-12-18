@@ -71,8 +71,7 @@ function a_star_algorithm(g::Graphs.AbstractGraph{U},  # the g
     nvg = nv(g)
     checkbounds(distmx, Base.OneTo(nvg), Base.OneTo(nvg))
     frontier = DataStructures.PriorityQueue{U,T}()
-    # The value should be `heuristic(s, t)` but it does not matter since it will
-    # be `dequeue!`d in the first iteration independently of the value.
+    # The start vertex is the only entry, so its initial priority can be zero.
     frontier[U(s)] = zero(T)
     dists = fill(typemax(T), nvg)
     dists[s] = zero(T)
@@ -80,7 +79,7 @@ function a_star_algorithm(g::Graphs.AbstractGraph{U},  # the g
     colormap = zeros(UInt8, nvg)
     colormap[s] = 1
     @inbounds while !isempty(frontier)
-        u = dequeue!(frontier)
+        u = popfirst!(frontier).first
         cost_so_far = dists[u]
         u == t && (return OpenStreetMapX.extract_a_star_route(parents,s,u), cost_so_far)
         for v in Graphs.outneighbors(g, u)
@@ -92,7 +91,7 @@ function a_star_algorithm(g::Graphs.AbstractGraph{U},  # the g
                 if iszero(col)
                     parents[v] = u
                     dists[v] = path_cost
-                    enqueue!(frontier, v, path_cost + heuristic(v,t))
+                    push!(frontier, v => (path_cost + heuristic(v,t)))
                 elseif path_cost < dists[v]
                     parents[v] = u
                     dists[v] = path_cost

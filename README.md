@@ -36,7 +36,7 @@ The package can parse `*.osm` and `*.pbf`  (contributed by [@blegat](https://git
 
 ## Installation
 
-The current version uses at least Julia 1.6.
+The current version uses at least Julia 1.10.
 
 ```julia
 using Pkg; Pkg.add("OpenStreetMapX")

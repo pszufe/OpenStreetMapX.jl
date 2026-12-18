@@ -2,15 +2,17 @@ using Test, OpenStreetMapX
 using Random, StableRNGs
 import Graphs
 
+reno = Dict{String,MapData}()
 @testset "$ext" for ext in ["osm", "pbf"]
-    pth = joinpath(dirname(pathof(OpenStreetMapX)),"..","test","data","reno_east3.$ext")
+    pth = joinpath(@__DIR__, "data", "reno_east3.$ext")
     m =  OpenStreetMapX.get_map_data(pth,use_cache = false);
+    reno[ext] = m
 
     @testset "maps" begin
         @test length(m.nodes) == 9032
-        @test eltype(generate_point_in_bounds(m)) <: Float64
         rng = StableRNGs.StableRNG(1234)
         pA = generate_point_in_bounds(rng, m)
+        @test eltype(pA) <: Float64
         @test all(isapprox.(pA,(39.52679926947162, -119.7400090256387)))
         pB = generate_point_in_bounds(rng, m)
         @test all(isapprox.(pB,(39.53417080390912, -119.73955700911934)))
@@ -41,10 +43,11 @@ import Graphs
         @test Set(nodes_within_range(m.nodes, ENU(3300,1500,-1), 100.0)) == Set([3052967037, 3052967180, 3052967130, 6050217400, 3052966904, 3052967140, 6050217409, 3052967199])
 
         #nodes.jl/add_new_node!
-        @test haskey(m.nodes,-1) == false
-        OpenStreetMapX.add_new_node!(m.nodes,ENU(3300,1500,-1),-1)
-        @test length(m.nodes) == 9033
-        @test nearest_node(m.nodes,ENU(3300,1500,-1)) == -1
+        nodes = copy(m.nodes)
+        @test haskey(nodes,-1) == false
+        OpenStreetMapX.add_new_node!(nodes,ENU(3300,1500,-1),-1)
+        @test length(nodes) == 9033
+        @test nearest_node(nodes,ENU(3300,1500,-1)) == -1
 
         ### intersections.jl ###
         #intersections.jl/oneway
@@ -116,3 +119,27 @@ import Graphs
         @test llawarsaw2 ≈ llawarsaw
     end
 end
+
+@testset "Reno XML and PBF agreement" begin
+    osm, pbf = reno["osm"], reno["pbf"]
+    # Cropping creates boundary nodes whose IDs depend on coordinate rounding.
+    xml = read(joinpath(@__DIR__, "data", "reno_east3.osm"), String)
+    source_ids = Set(parse(Int, node.captures[1]) for node in eachmatch(r"<node id=\"(\d+)\"", xml))
+    osm_edges = Set((u, v) for (u, v) in osm.e if u in source_ids && v in source_ids)
+    pbf_edges = Set((u, v) for (u, v) in pbf.e if u in source_ids && v in source_ids)
+    @test !isempty(osm_edges)
+    @test osm_edges == pbf_edges
+    @test length(osm.e) == length(pbf.e)
+    # One millimetre allows for rounding of decoded coordinates and route lengths.
+    for id in (140376307, 3625693684, 140115165)
+        @test distance(osm.nodes[id], pbf.nodes[id]) <= 0.001
+    end
+    osm_route, osm_metres, osm_seconds = shortest_route(osm, 3625693684, 140115165)
+    pbf_route, pbf_metres, pbf_seconds = shortest_route(pbf, 3625693684, 140115165)
+    @test osm_route == pbf_route
+    @test isapprox(osm_metres, pbf_metres; atol=0.001, rtol=0)
+    @test isapprox(osm_seconds, pbf_seconds; atol=0.001, rtol=0) # One millisecond.
+end
+
+include("geography.jl")
+include("map_data.jl")
