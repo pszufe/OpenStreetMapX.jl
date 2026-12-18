@@ -2,9 +2,10 @@
 """
 Get Edges of the for a set of `nodes` and `roadways`
 """
-function get_edges(nodes::Dict{Int,T},roadways::Vector{OpenStreetMapX.Way}) where T<:Union{OpenStreetMapX.ENU,OpenStreetMapX.ECEF}
-    oneway_roads = map(OpenStreetMapX.oneway,roadways)
-    reverse_roads = map(OpenStreetMapX.reverseway,roadways)
+function get_edges(nodes::Dict{Int,T}, roadways::Vector{OpenStreetMapX.Way};
+                   is_directed::Bool=true) where T<:Union{OpenStreetMapX.ENU,OpenStreetMapX.ECEF}
+    oneway_roads = is_directed ? map(OpenStreetMapX.oneway,roadways) : falses(length(roadways))
+    reverse_roads = is_directed ? map(OpenStreetMapX.reverseway,roadways) : falses(length(roadways))
 	classes = OpenStreetMapX.classify_roadways(roadways)
     edges = Dict{Tuple{Int,Int},Int}()
     for i = 1:length(roadways)

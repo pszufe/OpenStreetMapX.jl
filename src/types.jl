@@ -304,6 +304,8 @@ mutable struct DataHandle
 end
 
 """
+    MapData(bounds, nodes, roadways, intersections, g, v, n, e, w, class)
+
 The `MapData` represents all data that have been processed from OpenStreetMap osm file
 This is the main data structure used fot map data analytics.
 
@@ -313,23 +315,32 @@ This is the main data structure used fot map data analytics.
 * `nodes` :  dictionary of nodes representing all the objects on the map (with coordinates in East, North, Up system)
 * `roadways` :  unique roads stored as a set of [`Way`](@ref)s
 * `intersections` : roads intersections
-* `g` : `Graphs` directed graph representing a road network
+* `g` : graph representing a road network, with concrete type `G <: Graphs.AbstractGraph{Int64}`
 * `v` : vertices in the road network (node id .=> graph vertex)
 * `n` : vector of OpenStreetMap node ids for each corresponding graph vertex
 * `e` : vector of edges in the graph represented as a tuple (source,destination)
 * `w` : sparse matrix of edge weights, indexed by graph id
 * `class` : road class of each edge
+
+For an undirected graph, store each traversable direction in `e` and `w`, with
+a corresponding road class in `class` for each entry in `e`.
+The constructor infers `G` from `g`. Construct a new `MapData` to change the graph type.
 """
-mutable struct MapData
+mutable struct MapData{G<:Graphs.AbstractGraph{Int64}}
     bounds::Bounds{LLA}
     nodes::Dict{Int,ENU}
     roadways::Array{Way,1}
     intersections::Dict{Int,Set{Int}}
     # Transporation network graph data and helpers to increase routing speed
-    g::Graphs.SimpleGraphs.SimpleDiGraph{Int64} # Graph object
+    g::G
     v::Dict{Int,Int}                             # (node id) => (graph vertex)
 	n::Vector{Int}                             # (graph vertex) => (node id)
     e::Vector{Tuple{Int,Int}}                # Edges in graph, stored as a tuple (source,destination)
     w::SparseArrays.SparseMatrixCSC{Float64, Int}   # Edge weights, indexed by graph id
     class::Vector{Int}                           # Road class of each edge
+end
+
+function MapData(bounds, nodes, roadways, intersections, g::G, v, n, e, w,
+                 class) where {G<:Graphs.AbstractGraph{Int64}}
+    return MapData{G}(bounds, nodes, roadways, intersections, g, v, n, e, w, class)
 end

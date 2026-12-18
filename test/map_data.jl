@@ -48,6 +48,82 @@ import HTTP
             @test [way.id for way in primary.roadways] == [200]
             @test Set(keys(primary.nodes)) == Set([30, 40])
             @test Set(primary.e) == Set([(30, 40), (40, 30)])
+
+            @testset "Undirected graph storage and routing" begin
+                @test primary isa MapData{Graphs.SimpleDiGraph{Int64}}
+                graph = Graphs.SimpleGraph(primary.g)
+                undirected = MapData(primary.bounds, primary.nodes, primary.roadways,
+                                     primary.intersections, graph, primary.v, primary.n,
+                                     primary.e, primary.w, primary.class)
+                @test undirected isa MapData{typeof(graph)}
+                @test Graphs.ne(undirected.g) == 1
+
+                metres = distance(undirected.nodes[30], undirected.nodes[40])
+                seconds = 3.6 * metres / SPEED_ROADS_URBAN[ROAD_CLASSES["primary"]]
+                for route in (shortest_route, fastest_route), algorithm in (:astar, :dijkstra)
+                    for (origin, destination) in ((30, 40), (40, 30))
+                        route_nodes, length_metres, travel_seconds =
+                            route(undirected, origin, destination; routing=algorithm)
+                        @test route_nodes == [origin, destination]
+                        @test isapprox(length_metres, metres; atol=0.001, rtol=0)
+                        @test isapprox(travel_seconds, seconds; atol=0.001, rtol=0)
+                    end
+                end
+            end
+        end
+
+        @testset "Load undirected roads" begin
+            @test Graphs.is_directed(map.g)
+            @test isempty(first(shortest_route(map, 40, 20)))
+            for only_intersections in (false, true)
+                undirected = get_map_data(path; use_cache=false, is_directed=false,
+                                          only_intersections=only_intersections)
+                @test undirected isa MapData{Graphs.SimpleGraph{Int64}}
+                expected_route = only_intersections ? [20, 30, 40] : [20, 10, 30, 40]
+                expected_edges = Set(zip(expected_route[1:end-1], expected_route[2:end]))
+                union!(expected_edges, ((v, u) for (u, v) in copy(expected_edges)))
+                @test Set(undirected.e) == expected_edges
+                @test Graphs.ne(undirected.g) == length(expected_route) - 1
+                @test undirected.w == transpose(undirected.w)
+
+                residential_metres = distance(map.nodes[20], map.nodes[10]) +
+                                     distance(map.nodes[10], map.nodes[30])
+                primary_metres = distance(map.nodes[30], map.nodes[40])
+                speeds = SPEED_ROADS_URBAN
+                seconds = 3.6 * (residential_metres / speeds[ROAD_CLASSES["residential"]] +
+                                 primary_metres / speeds[ROAD_CLASSES["primary"]])
+                for route in (shortest_route, fastest_route), algorithm in (:astar, :dijkstra)
+                    forward, metres, travel_time = route(undirected, 20, 40; routing=algorithm)
+                    backward, reverse_metres, reverse_time = route(undirected, 40, 20; routing=algorithm)
+                    @test forward == expected_route
+                    @test backward == reverse(expected_route)
+                    @test isapprox(metres, residential_metres + primary_metres; atol=0.001, rtol=0)
+                    @test isapprox(travel_time, seconds; atol=0.001, rtol=0)
+                    @test isapprox(reverse_metres, metres; atol=0.001, rtol=0)
+                    @test isapprox(reverse_time, travel_time; atol=0.001, rtol=0)
+                end
+            end
+        end
+
+        @testset "Trim undirected roads to the largest component" begin
+            disconnected_path = joinpath(dir, "disconnected.osm")
+            write(disconnected_path, replace(read(path, String), "</osm>" => """
+                <node id="60" lat="34.03" lon="-118.03"/>
+                <way id="400">
+                  <nd ref="50"/><nd ref="60"/>
+                  <tag k="highway" v="residential"/>
+                  <tag k="oneway" v="yes"/>
+                </way>
+                </osm>
+                """))
+            full = get_map_data(disconnected_path; use_cache=false, is_directed=false)
+            @test length(Graphs.connected_components(full.g)) == 2
+            trimmed = get_map_data(disconnected_path; use_cache=false, is_directed=false,
+                                   trim_to_connected_graph=true)
+            @test trimmed isa MapData{Graphs.SimpleGraph{Int64}}
+            @test Set(keys(trimmed.nodes)) == Set([10, 20, 30, 40])
+            @test length(Graphs.connected_components(trimmed.g)) == 1
+            @test first(shortest_route(trimmed, 40, 20)) == [40, 30, 20]
         end
 
         @testset "Latitude–longitude queries" begin
@@ -66,14 +142,27 @@ import HTTP
         @testset "Cache reload" begin
             copied_path = joinpath(dir, "cached.osm")
             cp(path, copied_path)
+            legacy_cache = copied_path * ".cache"
+            write(legacy_cache, "Old cache")
             # Use the same options on both calls and require a cache hit on reload.
             first_load = get_map_data(copied_path; use_cache=true, only_intersections=false)
-            @test isfile(copied_path * ".cache")
+            @test isfile(copied_path * ".v2.cache")
+            @test read(legacy_cache, String) == "Old cache"
+            undirected = get_map_data(copied_path; use_cache=true, only_intersections=false,
+                                      is_directed=false)
+            @test isfile(copied_path * ".undirected.v2.cache")
+            @test undirected isa MapData{Graphs.SimpleGraph{Int64}}
             reloaded = @test_logs (:info, r"Read map data from cache") get_map_data(
                 copied_path; use_cache=true, only_intersections=false)
+            @test reloaded isa MapData{Graphs.SimpleDiGraph{Int64}}
             @test reloaded.nodes == first_load.nodes
             @test Set(reloaded.e) == Set(first_load.e)
             @test shortest_route(reloaded, 20, 40) == shortest_route(first_load, 20, 40)
+            reloaded_undirected = @test_logs (:info, r"Read map data from cache") get_map_data(
+                copied_path; use_cache=true, only_intersections=false, is_directed=false)
+            @test reloaded_undirected isa MapData{Graphs.SimpleGraph{Int64}}
+            @test Set(reloaded_undirected.e) == Set(undirected.e)
+            @test first(shortest_route(reloaded_undirected, 40, 20)) == [40, 30, 10, 20]
         end
 
         @testset "Out-of-range bounds" begin

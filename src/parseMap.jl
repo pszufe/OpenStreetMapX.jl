@@ -68,7 +68,8 @@ end
 """
     get_map_data(filepath::String,filename::Union{String,Nothing}=nothing;
 	             road_levels::Set{Int} = Set(1:length(OpenStreetMapX.ROAD_CLASSES)),
-				 use_cache::Bool = true, only_intersections::Bool=true)::MapData
+				 use_cache::Bool=true, only_intersections::Bool=true,
+                 trim_to_connected_graph::Bool=false, is_directed::Bool=true)::MapData
 
 High level function - parses .osm file and create the road network based on the map data.
 This code currently can parse both *.osm and *.pbf (@blegat - thank you!) files. The data type is determined by file extension.
@@ -78,18 +79,25 @@ This code currently can parse both *.osm and *.pbf (@blegat - thank you!) files.
 * `filepath` : path with an .osm/.pbf file (directory or path to a file)
 * `filename` : name of the file (when the first argument is a directory)
 * `road_levels` : a set with the road categories (see: OpenStreetMapX.ROAD_CLASSES for more informations)
-* `use_cache` : a *.cache file will be crated with a serialized map image in the `datapath` folder
+* `use_cache` : store or load a serialized map beside the input using `.v2.cache`
+  for directed maps and `.undirected.v2.cache` for undirected maps
 * `only_intersections` : include only road system data
-* `trim_to_connected_graph`: trim orphan nodes in such way that the map is a strongly connected graph
+* `trim_to_connected_graph`: keep the largest strongly connected component for
+  directed maps or the largest connected component for undirected maps
+* `is_directed` : honor one-way restrictions when `true`. When `false`, build an
+  undirected graph and allow travel in either direction on each included road
 """
 function get_map_data(filepath::String,filename::Union{String,Nothing}=nothing; road_levels::Set{Int} = Set(1:length(OpenStreetMapX.ROAD_CLASSES)),
-		use_cache::Bool = true,only_intersections::Bool = true, trim_to_connected_graph::Bool=false)::MapData
+		use_cache::Bool = true,only_intersections::Bool = true, trim_to_connected_graph::Bool=false,
+		is_directed::Bool=true)::MapData
     #preprocessing map file
     datapath = (filename==nothing) ? dirname(filepath) : filepath;
 	if filename == nothing
 		filename = basename(filepath)
 	end
-	cachefile = joinpath(datapath,filename*".cache")
+	# Caches written before MapData became parametric use the old ".cache" suffix.
+	cache_suffix = is_directed ? ".v2.cache" : ".undirected.v2.cache"
+	cachefile = joinpath(datapath, filename * cache_suffix)
 	if use_cache && isfile(cachefile)
 		f=open(cachefile,"r");
 		res=Serialization.deserialize(f);
@@ -103,7 +111,8 @@ function get_map_data(filepath::String,filename::Union{String,Nothing}=nothing; 
 		    mapdata = OpenStreetMapX.parseOSM(path)
 		end
 		OpenStreetMapX.crop!(mapdata,crop_relations = false)
-		res = MapData(mapdata, road_levels, only_intersections; trim_to_connected_graph=trim_to_connected_graph)
+		res = MapData(mapdata, road_levels, only_intersections;
+		              trim_to_connected_graph=trim_to_connected_graph, is_directed=is_directed)
 		if use_cache
 			f=open(cachefile,"w");
 			Serialization.serialize(f,res);
@@ -126,12 +135,15 @@ function get_vertices_and_graph_nodes(edges::Vector{Tuple{Int,Int}})
 end
 
 """
-	MapData(mapdata::OSMData, road_levels::Set{Int}, only_intersections::Bool=true; trim_to_connected_graph::Bool=false, remove_nodes::AbstractSet{Int}=Set{Int}())
+	MapData(mapdata::OSMData, road_levels::Set{Int}, only_intersections::Bool=true;
+            trim_to_connected_graph::Bool=false, is_directed::Bool=true,
+            remove_nodes::AbstractSet{Int}=Set{Int}())
 
 Internal constructor of `MapData` object
 """
 function MapData(mapdata::OSMData, road_levels::Set{Int}, only_intersections::Bool=true;
-	 trim_to_connected_graph::Bool=false, remove_nodes::AbstractSet{Int}=Set{Int}())
+	 trim_to_connected_graph::Bool=false, is_directed::Bool=true,
+	 remove_nodes::AbstractSet{Int}=Set{Int}())
 	#preparing data
 	roadways = filter(Base.Fix2(valid_roadway, road_levels), mapdata.ways)
 	if !isempty(remove_nodes)
@@ -156,9 +168,9 @@ function MapData(mapdata::OSMData, road_levels::Set{Int}, only_intersections::Bo
 	# e - Edges in graph, stored as a tuple (source,destination)
 	# class - Road class of each edgey
 	if only_intersections && !trim_to_connected_graph
-		e, class, weight_vals = get_edges_distances(nodes, roadways, intersections)
+		e, class, weight_vals = get_edges_distances(nodes, roadways, intersections; is_directed=is_directed)
 	else
-		e, class = OpenStreetMapX.get_edges(nodes,roadways)
+		e, class = OpenStreetMapX.get_edges(nodes, roadways; is_directed=is_directed)
 		weight_vals = OpenStreetMapX.distance(nodes,e)
 	end
 	# (node id) => (graph vertex)
@@ -168,23 +180,18 @@ function MapData(mapdata::OSMData, road_levels::Set{Int}, only_intersections::Bo
 	J = edges[2:2:end]
 	# w - Edge weights, indexed by graph id
 	w = SparseArrays.sparse(I, J, weight_vals, length(v), length(v))
-	g = Graphs.DiGraph(length(v))
+	g = is_directed ? Graphs.DiGraph(length(v)) : Graphs.SimpleGraph(length(v))
 	for edge in e
 		add_edge!(g,v[edge[1]], v[edge[2]])
 	end
 
 	if trim_to_connected_graph
-		conn_components = sort!(Graphs.strongly_connected_components(g),
-			lt=(x,y)->length(x)<length(y), rev=true)
-		remove_nodes = Set{Int}()
-		I = 2:length(conn_components)
-		sizehint!(remove_nodes, sum(i -> length(conn_components[i]), I))
-		for i in I
-			for node in conn_components[i]
-				push!(remove_nodes, n[node])
-			end
-		end
-		return MapData(mapdata, road_levels, only_intersections, remove_nodes=remove_nodes)
+		conn_components = is_directed ? Graphs.strongly_connected_components(g) : Graphs.connected_components(g)
+		sort!(conn_components; by=length, rev=true)
+		remove_nodes = Set{Int}(n[node] for component in Iterators.drop(conn_components, 1)
+		                               for node in component)
+		return MapData(mapdata, road_levels, only_intersections;
+		               is_directed=is_directed, remove_nodes=remove_nodes)
 	else
 		return MapData(mapdata.bounds,nodes,roadways,intersections,g,v,n,e,w,class)
 	end
